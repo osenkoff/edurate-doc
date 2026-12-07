@@ -1,0 +1,68 @@
+@startuml EduRate_CICD
+!include <C4/C4_Deployment>
+
+LAYOUT_TOP_DOWN()
+skinparam defaultFontName Arial
+skinparam shadowing false
+skinparam nodesep 65
+skinparam ranksep 75
+skinparam wrapWidth 280
+
+title EduRate — CI/CD и Production Deployment
+
+Person(developer, "Разработчик", "Подготовка изменений")
+
+System_Ext(github, "GitHub Repository", "Исходный код")
+System_Ext(actions, "GitHub Actions", "CI/CD Pipeline")
+System_Ext(registry, "Container Registry", "Docker Images")
+
+Deployment_Node(local, "Рабочая машина", "Development") {
+    Container(localTests, "Локальные проверки", "Tests / Linters", "Проверка кода до Push")
+}
+
+Deployment_Node(runner, "GitHub Actions Runner", "CI Environment") {
+    Container(ciTests, "Автоматические тесты", "Test Suite", "Unit / Integration Tests")
+    Container(build, "Сборка образа", "Docker Build", "Django Backend")
+}
+
+Deployment_Node(cloud, "Облако Selectel", "Production") {
+    Deployment_Node(swarm, "Docker Swarm", "Application Cluster") {
+        Container(migration, "Migration Job", "Django", "Применение миграций")
+        Container(nginx, "Nginx", "Docker Container", "Reverse Proxy")
+        Container(backend, "Django Backend", "Docker Image", "Работа приложения")
+        Container(redis, "Redis", "Cache / Broker", "Кеширование и очередь задач")
+    }
+
+    ContainerDb(dbPrimary, "PostgreSQL Primary", "Managed PostgreSQL", "Основная база данных")
+    ContainerDb(dbReplica, "PostgreSQL Replica", "Managed PostgreSQL", "Реплика для чтения и отказоустойчивости")
+
+    Container(s3, "S3 Object Storage", "S3 API", "Документы пользователей и резервные копии")
+
+    Container(metrics, "Мониторинг и метрики", "Prometheus / Grafana / Alertmanager", "Сбор метрик, визуализация и оповещения")
+
+    Container(loadBalancer, "Cloud Load Balancer", "Selectel", "Входящий трафик")
+}
+
+Rel(developer, localTests, "Запускает")
+Rel(localTests, github, "Успешная проверка: Push")
+Rel(github, actions, "Запускает workflow")
+Rel(actions, ciTests, "Запускает тесты")
+Rel(ciTests, build, "Успешные тесты")
+Rel(build, registry, "Публикует Backend image")
+Rel(actions, migration, "Запускает миграции")
+Rel(registry, migration, "Загружает образ")
+Rel(migration, dbPrimary, "Применяет миграции")
+Rel(actions, swarm, "Обновляет сервисы")
+Rel(registry, backend, "Загружает новый образ")
+Rel(loadBalancer, nginx, "Входящий трафик")
+Rel(nginx, backend, "Перенаправляет API-запросы")
+Rel(backend, dbPrimary, "Чтение и запись")
+Rel(dbPrimary, dbReplica, "Репликация")
+Rel(backend, dbReplica, "Чтение")
+Rel(backend, redis, "Кеш и фоновые задачи")
+Rel(backend, s3, "Загрузка и получение документов")
+Rel(backend, metrics, "Метрики приложения")
+Rel(redis, metrics, "Метрики Redis")
+Rel(dbPrimary, metrics, "Метрики БД")
+
+@enduml

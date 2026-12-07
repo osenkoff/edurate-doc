@@ -1,0 +1,146 @@
+@startuml EduRate_Infrastructure
+
+!include <C4/C4_Deployment>
+
+LAYOUT_TOP_DOWN()
+skinparam defaultFontName Arial
+skinparam shadowing false
+skinparam nodesep 75
+skinparam ranksep 80
+skinparam wrapWidth 320
+skinparam linetype ortho
+
+AddElementTag("observability", $bgColor="#167D8D", $fontColor="#FFFFFF", $borderColor="#116371", $legendText="Мониторинг")
+AddElementTag("storage", $bgColor="#2878B5", $fontColor="#FFFFFF", $borderColor="#1B5D91", $legendText="Хранение")
+AddElementTag("queue", $bgColor="#6750A4", $fontColor="#FFFFFF", $borderColor="#514080", $legendText="Фоновые задачи")
+
+AddRelTag("monitoring", $lineColor="#167D8D", $textColor="#116371", $legendText="Мониторинг")
+AddRelTag("backup", $lineColor="#2878B5", $textColor="#1B5D91", $lineStyle=DashedLine(), $legendText="Резервное копирование")
+AddRelTag("async", $lineColor="#6750A4", $textColor="#514080", $legendText="Фоновые задачи")
+
+title EduRate. C4 Infrastructure Diagram
+caption Инфраструктурная схема EduRate. Основные данные и инфраструктура размещаются в РФ.
+
+Deployment_Node(android, "Устройство пользователя", "Android 10+") {
+    Container(mobile, "EduRate Mobile App", "Flutter / Dart", "Мобильное приложение.\nРусский и английский языки.\nПросмотр организаций, курсов, преподавателей и отзывов.\nРегистрация, авторизация, избранное и уведомления.")
+}
+
+Deployment_Node(cloud, "Production Infrastructure (Selectel, РФ)", "Cloud Infrastructure") {
+
+    Deployment_Node(edge, "Публичный контур", "Cloud Infrastructure") {
+        Container(loadBalancer, "Cloud Load Balancer", "Managed Load Balancer", "Приём HTTPS-трафика и распределение запросов между экземплярами Nginx")
+    }
+
+    Deployment_Node(swarm, "Docker Swarm Cluster", "Docker / Linux", "Оркестрация контейнеров, управление сервисами и восстановление stateless-компонентов") {
+
+        Deployment_Node(workerA, "Узел A", "Linux / Docker") {
+            Container(nginxA, "Nginx", "Nginx", "Reverse Proxy. Маршрутизация API-запросов")
+            Container(backendA, "Django Backend A", "Python / Django / DRF / Gunicorn", "Экземпляр модульного монолита EduRate.\nUsers, Organizations, Courses, Teachers,\nReviews, Moderation, Search, Notifications.\nDjango Admin.\nВстроенная библиотека Celery для публикации задач.")
+            Container(celeryA, "Celery Worker A", "Python / Celery", "Получение и выполнение фоновых задач")
+        }
+
+        Deployment_Node(workerB, "Узел B", "Linux / Docker") {
+            Container(nginxB, "Nginx", "Nginx", "Резервный экземпляр Reverse Proxy")
+            Container(backendB, "Django Backend B", "Python / Django / DRF / Gunicorn", "Дополнительный экземпляр модульного монолита EduRate.\nВстроенная библиотека Celery для публикации задач.")
+            Container(celeryB, "Celery Worker B", "Python / Celery", "Дополнительный экземпляр фонового обработчика")
+        }
+
+        Deployment_Node(schedulerNode, "Узел очереди", "Linux / Docker") {
+            Container(celeryBeat, "Celery Beat", "Python / Celery Beat", "Планирование и публикация периодических задач")
+        }
+    }
+
+    Deployment_Node(databaseHost, "Database Infrastructure", "Managed PostgreSQL") {
+        ContainerDb(postgresPrimary, "EduRate Database", "PostgreSQL Primary", "Основная рабочая база данных.\nПользователи, организации, курсы,\nпреподаватели, отзывы, модерация и уведомления.", $tags="storage")
+        ContainerDb(postgresReplica, "Database Replica", "PostgreSQL Standby", "Реплика основной базы данных.\nStreaming Replication.", $tags="storage")
+    }
+
+    Deployment_Node(redisHost, "Redis Infrastructure", "Redis") {
+        Container(redisCache, "Redis Cache", "Redis", "Кэширование поиска, карточек организаций,\nкурсов и преподавателей")
+        Container(redisBroker, "Redis Broker", "Redis", "Очередь фоновых задач Celery.\nПриём сообщений от Django и выдача задач Workers.", $tags="queue")
+    }
+
+    Deployment_Node(storageHost, "Object Storage", "S3-compatible Storage") {
+        Container(documents, "Documents Bucket", "Private S3 Bucket", "Подтверждающие документы пользователей.\nPNG, JPG, JPEG, PDF, ODT.\nМаксимальный размер файла: 10 МБ.", $tags="storage")
+        Container(backups, "Backups Bucket", "Separate Private S3 Bucket", "Резервные копии PostgreSQL и WAL.\nЕжедневные: 30 дней.\nЕженедельные: 60 дней.", $tags="storage")
+    }
+
+    Deployment_Node(backupHost, "Backup Infrastructure", "Linux / Docker") {
+        Container(backupJob, "Backup Job", "pgBackRest / PostgreSQL Tools", "Создание резервных копий PostgreSQL и WAL.\nЕжедневное инкрементное и еженедельное полное копирование.", $tags="storage")
+        Container(restoreTest, "Restore Verification", "Scheduled Restore Test", "Загрузка резервной копии, восстановление,\nпроверка целостности и работоспособности.", $tags="storage")
+    }
+
+    Deployment_Node(restoreHost, "Isolated Restore Environment", "Temporary Linux / Docker") {
+        ContainerDb(restoreTarget, "Temporary PostgreSQL", "PostgreSQL", "Временная изолированная база.\nИспользуется только для проверки восстановления.\nНе связана с рабочей базой для записи.")
+    }
+
+    Deployment_Node(monitorHost, "Monitoring Infrastructure", "Linux / Docker") {
+        Container(prometheus, "Prometheus", "Prometheus", "Сбор метрик API, БД, Redis и Docker-контейнеров.", $tags="observability")
+        Container(grafana, "Grafana", "Grafana", "Дашборды и история показателей системы.", $tags="observability")
+        Container(alertmanager, "Alertmanager", "Alertmanager", "Оповещения об ошибках и недоступности компонентов.", $tags="observability")
+    }
+
+    Deployment_Node(sentryHost, "Error Monitoring", "Sentry") {
+        Container(sentry, "Sentry", "Sentry", "Сбор и анализ ошибок backend и мобильного приложения.\nПередача персональных данных должна быть ограничена.")
+    }
+}
+
+System_Ext(smtp, "Email Provider", "SMTP-сервис российского провайдера.\nРегистрация, подтверждение email и 2FA.")
+System_Ext(pushProvider, "RuStore Push", "Сервис доставки push-уведомлений на Android.")
+
+Rel_D(mobile, loadBalancer, "HTTPS API requests", "HTTPS")
+
+Rel_D(loadBalancer, nginxA, "Распределение запросов", "HTTPS")
+Rel_D(loadBalancer, nginxB, "Распределение запросов", "HTTPS")
+Rel(nginxA, backendA, "Проксирование API", "HTTP / Internal Network")
+Rel(nginxB, backendB, "Проксирование API", "HTTP / Internal Network")
+
+Rel(backendA, postgresPrimary, "Чтение и запись", "PostgreSQL / TLS")
+Rel(backendB, postgresPrimary, "Чтение и запись", "PostgreSQL / TLS")
+Rel(postgresPrimary, postgresReplica, "Streaming Replication", "PostgreSQL")
+
+Rel(backendA, redisCache, "Получение и сохранение кэша", "Redis / TLS")
+Rel(backendB, redisCache, "Получение и сохранение кэша", "Redis / TLS")
+
+Rel_D(backendA, redisBroker, "1. Публикация задачи (apply_async)", "Redis Protocol / TLS", $tags="async")
+Rel_D(backendB, redisBroker, "1. Публикация задачи (apply_async)", "Redis Protocol / TLS", $tags="async")
+Rel_D(celeryBeat, redisBroker, "Публикация периодических задач", "Redis Protocol / TLS", $tags="async")
+
+Rel_D(redisBroker, celeryA, "2. Получение задачи из очереди (Consumer)", "Redis Protocol / TLS", $tags="async")
+Rel_D(redisBroker, celeryB, "2. Получение задачи из очереди (Consumer)", "Redis Protocol / TLS", $tags="async")
+
+Rel(celeryA, documents, "Получение и обработка документов", "S3 API")
+Rel(celeryB, documents, "Получение и обработка документов", "S3 API")
+Rel(celeryA, postgresPrimary, "Сохранение результата обработки", "PostgreSQL / TLS")
+Rel(celeryB, postgresPrimary, "Сохранение результата обработки", "PostgreSQL / TLS")
+
+Rel(celeryA, smtp, "Email и коды 2FA", "SMTP / TLS")
+Rel(celeryB, smtp, "Email и коды 2FA", "SMTP / TLS")
+Rel(celeryA, pushProvider, "Push-уведомления", "HTTPS API")
+Rel(celeryB, pushProvider, "Push-уведомления", "HTTPS API")
+Rel(pushProvider, mobile, "Push-уведомления", "Push")
+
+Rel(mobile, documents, "Загрузка документов по временной подписанной ссылке", "HTTPS / S3")
+
+Rel(backupJob, postgresPrimary, "Получение данных и WAL", "PostgreSQL")
+Rel(backupJob, backups, "Сохранение резервных копий", "S3 API", $tags="backup")
+
+Rel(restoreTest, backups, "1. Чтение резервной копии", "S3 API", $tags="backup")
+Rel(restoreTest, restoreTarget, "2. Восстановление во временную БД", "PostgreSQL", $tags="backup")
+
+Rel(prometheus, backendA, "Метрики API и Health Checks", "HTTP", $tags="monitoring")
+Rel(prometheus, backendB, "Метрики API и Health Checks", "HTTP", $tags="monitoring")
+Rel(prometheus, postgresPrimary, "Метрики PostgreSQL", "Metrics", $tags="monitoring")
+Rel(prometheus, postgresReplica, "Метрики PostgreSQL", "Metrics", $tags="monitoring")
+Rel(prometheus, redisCache, "Метрики Redis", "Metrics", $tags="monitoring")
+Rel(prometheus, redisBroker, "Метрики Redis", "Metrics", $tags="monitoring")
+Rel(grafana, prometheus, "Получение метрик", "HTTP", $tags="monitoring")
+Rel(prometheus, alertmanager, "Передача событий оповещения", "HTTP", $tags="monitoring")
+
+Rel(backendA, sentry, "Ошибки backend", "HTTPS")
+Rel(backendB, sentry, "Ошибки backend", "HTTPS")
+Rel(mobile, sentry, "Ошибки мобильного приложения", "HTTPS")
+
+SHOW_LEGEND()
+
+@enduml
